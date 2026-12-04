@@ -6,3 +6,12 @@ data/
 *.log
 .DS_Store
 coverage/
+/mobile/platforms/
+/mobile/plugins/
+/mobile/www/
+/mobile/config.xml
+
+.resend-key
+.emailjs.env
+*.keystore
+*.jks

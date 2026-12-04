@@ -1,9 +1,12 @@
+import { ficha } from './ficha.js';
 const vista = document.querySelector('#vista');
 const nav = document.querySelector('#navegacion');
 const sesion = document.querySelector('#sesion');
 const aviso = document.querySelector('#aviso');
 const moneda = new Intl.NumberFormat('es-CO',{ style:'currency',currency:'COP',maximumFractionDigits:0 });
 let cuenta = null;
+const apiMovil = globalThis.GESTOR_CORDOVA_API || '';
+let tokenMovil = '';
 
 function el(tag, atributos={}, ...contenido) {
   const n = document.createElement(tag);
@@ -22,15 +25,34 @@ async function operar(fn) { try { await fn(); } catch(e){ mostrar(e.message,true
 async function api(ruta, metodo='GET', datos={}) {
   let r;
   try {
-    r=await fetch('/api'+ruta,{ method:metodo, ...(metodo==='GET'?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(datos)}) });
+    const headers = {};
+    if (metodo !== 'GET') headers['Content-Type']='application/json';
+    if (apiMovil) {
+      headers['X-Gestor-Cliente']='cordova';
+      if(tokenMovil) headers.Authorization='Bearer '+tokenMovil;
+    }
+    r=await fetch(apiMovil+'/api'+ruta,{method:metodo,headers,credentials:apiMovil?'omit':'same-origin',redirect:'error',
+      ...(metodo==='GET'?{}:{body:JSON.stringify(datos)})});
   } catch { throw Error('No pude conectarme al servidor. Intenta de nuevo.'); }
   const json=await r.json();
-  if (!r.ok) throw Object.assign(Error(json.error||'No se pudo completar la operación.'),{status:r.status});
+  if (!r.ok) {
+    if(apiMovil && r.status===401 && tokenMovil && ruta!=='/login') {
+      tokenMovil='';cuenta=null;menu();login();
+    }
+    throw Object.assign(Error(json.error||'No se pudo completar la operación.'),{status:r.status});
+  }
+  if(apiMovil && ruta==='/login'){tokenMovil=json.token;delete json.token;}
+  if(apiMovil && ruta==='/salir')tokenMovil='';
   return json;
 }
 function campo(x) {
+  if (x.tipo==='booleano') {
+    const lista=el('select',{name:x.nombre,required:'required','aria-label':x.etiqueta},el('option',{value:''},'Elige una opción'),el('option',{value:'true'},'Sí'),el('option',{value:'false'},'No'));
+    if(x.valor!==undefined&&x.valor!==null) lista.value=String(x.valor);
+    return el('label',{},x.etiqueta,lista);
+  }
   return el('label',{},x.etiqueta,el('input',{name:x.nombre,type:x.tipo||'text',value:x.valor??'',required:x.opcional?undefined:'required',
-    autocomplete:x.auto||'off',minlength:x.minL,maxlength:x.maxL,min:x.min,max:x.max,step:x.tipo==='number'?1:undefined,
+    autocomplete:x.auto||'off',minlength:x.minL,maxlength:x.maxL,min:x.min,max:x.max,step:x.tipo==='number'?(x.step||1):undefined,inputmode:x.inputmode,pattern:x.pattern,
     placeholder:x.placeholder}));
 }
 function form(campos,texto,guardar,clases='') {
@@ -65,7 +87,7 @@ function tabla(filas,cols,acciones) {
   return el('div',{class:'tabla'},el('table',{},el('thead',{},el('tr',{},colsTxt)),el('tbody',{},body)));
 }
 const colsU=[['Usuario','username'],['Nombre','nombre'],['Correo','email'],['Rol','rol']];
-const colsC=[['Marca','marca'],['Modelo','modelo'],['Capacidad',r=>r.almacenamiento+' GB'],['Precio',r=>moneda.format(r.precio)]];
+const colsC=[['Marca','marca'],['Modelo',r=>r.modelo||'Sin modelo'],['Capacidad',r=>r.almacenamiento+' GB'],['Precio',r=>moneda.format(r.precio)]];
 
 function menu() {
   nav.replaceChildren();
@@ -110,16 +132,27 @@ async function inventario(item=null) {
   limpiar('Inventario','Agrega, consulta, edita o elimina tus celulares.');
   const c=(nombre,etiqueta,tipo='text',opt={})=>({nombre,etiqueta,tipo,valor:item?.[nombre],...opt});
   vista.append(el('h3',{},item?'Editar celular':'Agregar celular'),
-    form([c('marca','Marca','text',{maxL:60}),c('modelo','Modelo','text',{maxL:100}),
-      c('almacenamiento','Almacenamiento (GB)','number',{min:1,max:32768}),c('precio','Precio (COP)','number',{min:0,max:1000000000})],
+    form([c('marca','Marca','text',{maxL:60}),c('modelo','Modelo (opcional)','text',{maxL:100,opcional:true}),
+      c('almacenamiento','Almacenamiento principal (GB)','number',{min:1,max:32768}),c('precio','Precio (COP, opcional)','number',{min:0,max:1000000000,opcional:true}),
+      ...ficha.map(([k,etiqueta,t,min,max])=>c(k,etiqueta,t==='booleano'?'booleano':t==='numero'||t==='decimal'?'number':'text',
+        t==='identificador'?{inputmode:'numeric',minL:15,maxL:15,pattern:'[0-9]{15}'}
+        :t==='texto'?{maxL:100}:{min,max,step:t==='decimal'?0.01:1}))],
     item?'Guardar cambios':'Guardar celular',async d=>{
       await api('/celulares'+(item?'/'+item.id:''),item?'PUT':'POST',d);await inventario();mostrar('Celular guardado.');
     },'columnas'));
   if(item)vista.append(boton('Cancelar edición',()=>inventario()));
-  vista.append(tabla(lista,colsC,f=>[boton('Editar',()=>inventario(f)),boton('Eliminar',async()=>{
+  vista.append(tabla(lista,colsC,f=>[boton('Ficha',()=>detalle(f)),boton('Editar',()=>inventario(f)),boton('Eliminar',async()=>{
     if(!confirm('¿Eliminar '+f.modelo+' del inventario?'))return;
     await api('/celulares/'+f.id,'DELETE');await inventario();mostrar('Celular eliminado.');
   },'peligro')]));
+}
+function detalle(item) {
+  limpiar('Ficha del celular',item.marca+' '+item.modelo);
+  const valor=(v,t)=>v==null?'Sin registrar':t==='booleano'?(v?'Sí':'No'):String(v);
+  const filas=[['Almacenamiento principal (GB)',item.almacenamiento,'numero'],
+    ...ficha.map(([key,nombre,tipo])=>[nombre,item[key],tipo])];
+  vista.append(el('dl',{class:'ficha'},filas.map(([k,v,t])=>el('div',{},el('dt',{},k),el('dd',{},valor(v,t))))),
+    el('div',{class:'botones'},boton('Editar ficha',()=>inventario(item)),boton('Volver al inventario',()=>inventario())));
 }
 async function usuarios(item=null) {
   activo('Usuarios');
@@ -145,7 +178,7 @@ function reportes() {
   activo('Reportes');limpiar('Reportes','Elige un reporte, escribe el filtro y consulta los resultados.');
   const opciones=[
     ['Celulares por marca','/reportes/celulares/marca',[{nombre:'marca',etiqueta:'Marca exacta',maxL:60}],colsC],
-    ['Celulares por rango de precio','/reportes/celulares/precio',[{nombre:'min',etiqueta:'Mínimo (COP)',tipo:'number',min:0,max:1000000000},{nombre:'max',etiqueta:'Máximo (COP)',tipo:'number',min:0,max:1000000000}],colsC],
+    ['Celulares por rango de RAM','/reportes/celulares/ram',[{nombre:'min',etiqueta:'RAM mínima (GB)',tipo:'number',min:0.25,max:128,step:0.01},{nombre:'max',etiqueta:'RAM máxima (GB)',tipo:'number',min:0.25,max:128,step:0.01}],[...colsC,['RAM (GB)','ram']]],
     ...(cuenta.rol==='admin'?[
       ['Usuarios por nombre','/reportes/usuarios/nombre',[{nombre:'nombre',etiqueta:'Nombre o fragmento',maxL:100}],colsU],
       ['Usuarios por dominio de correo','/reportes/usuarios/dominio',[{nombre:'dominio',etiqueta:'Dominio (sin @)',placeholder:'correo.edu.co',maxL:253}],colsU],
@@ -173,7 +206,7 @@ if (token) {
 } else {
   limpiar('Cargando…');
   operar(async()=>{
-    try{ cuenta=await api('/sesion'); }catch(e){ if(e.status!==401){menu();login();throw e;} }
+    try{ cuenta=apiMovil?null:await api('/sesion'); }catch(e){ if(e.status!==401){menu();login();throw e;} }
     menu();
     if(cuenta)await inventario();else login();
   });

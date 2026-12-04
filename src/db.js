@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 
@@ -26,7 +27,9 @@ export async function abrirBD(env = process.env) {
       }
     };
   }
-  const base = new PGlite(env.PGLITE_DIR || './data/postgres');
+  const dataDir = env.PGLITE_DIR || './data/postgres';
+  if (!dataDir.includes('://')) await mkdir(dirname(dataDir), { recursive: true });
+  const base = new PGlite(dataDir);
   await base.exec(esquema);
   return { query: (sql, params) => base.query(sql, params), transaction: fn => base.transaction(fn), close: () => base.close() };
 }

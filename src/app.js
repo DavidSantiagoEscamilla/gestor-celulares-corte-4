@@ -1,10 +1,12 @@
+import { ficha } from '../public/ficha.js';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { token, hashToken, tokenValido, protegerClave, verificaClave, limitar } from './seguridad.js';
-import { error, texto, correo, clave, entero, usuario, celular } from './validacion.js';
+import { error, texto, correo, clave, entero, usuario, celular, decimal } from './validacion.js';
 
 const camposUsuario = 'id, username, nombre, email, rol';
-const camposEquipo = 'id, marca, modelo, almacenamiento, precio';
+const columnasEquipo = ['marca','modelo','almacenamiento','precio', ...ficha.map(([k])=>k)];
+const camposEquipo = ['id',...columnasEquipo].join(', ');
 const confirmacion = 'Si el correo está registrado, recibirás un enlace de recuperación.';
 const sesionHoras = 12;
 const id = valor => entero(valor,'ID',1,2147483647);
@@ -14,6 +16,11 @@ export async function construirApp({db, enviar = null, env = {}}) {
   const origen = new URL(env.APP_URL || 'http://localhost:3000');
   if (!['http:', 'https:'].includes(origen.protocol) || origen.username || origen.password || origen.pathname !== '/' || origen.search || origen.hash)
     throw new Error('APP_URL debe contener el origen sin ruta.');
+  const mobileOrigin = env.MOBILE_ORIGIN || '';
+  if (mobileOrigin && !['https://app.gestorcelulares.local','http://app.gestorcelulares.local'].includes(mobileOrigin))
+    throw new Error('MOBILE_ORIGIN no coincide con el origen oficial de la app Cordova.');
+  if (mobileOrigin.startsWith('http:') && origen.protocol === 'https:')
+    throw new Error('Una API pública HTTPS requiere un cliente móvil con origen HTTPS.');
   app.disable('x-powered-by');
   if (env.TRUST_PROXY === '1') app.set('trust proxy', 1);
   app.use((_req,res,next) => {
@@ -22,18 +29,31 @@ export async function construirApp({db, enviar = null, env = {}}) {
       'Permissions-Policy':'camera=(), microphone=(), geolocation=()'});
     next();
   });
-  app.use('/api', express.json({limit:'12kb'}), (req,res,next) => {
+  app.use('/api',(req,res,next)=>{
     res.set('Cache-Control','no-store');
+    res.vary('Origin');
+    const requestOrigin = req.get('origin') || '';
+    const esOrigenMovil = Boolean(mobileOrigin && requestOrigin === mobileOrigin);
+    req.clienteMovil = esOrigenMovil && req.get('X-Gestor-Cliente') === 'cordova';
+    if(esOrigenMovil) {
+      res.set('Access-Control-Allow-Origin', mobileOrigin);
+      if(req.method==='OPTIONS') {
+        res.set('Access-Control-Allow-Methods','GET, POST, PUT, DELETE, OPTIONS');
+        res.set('Access-Control-Allow-Headers','Content-Type, Authorization, X-Gestor-Cliente');
+        return res.sendStatus(204);
+      }
+      if(!req.clienteMovil) return next(error(403,'Cliente móvil inválido.'));
+    }
     if (['POST','PUT','DELETE'].includes(req.method)) {
-      if (req.get('origin') && req.get('origin') !== origen.origin) return next(error(403,'Origen no permitido.'));
+      if (requestOrigin && requestOrigin !== origen.origin && !req.clienteMovil) return next(error(403,'Origen no permitido.'));
       if (!req.is('application/json')) return next(error(415,'Envía datos JSON.'));
     }
     next();
-  });
+  },express.json({limit:'12kb'}));
   const cookieConfig = { httpOnly:true, sameSite:'strict', secure:origen.protocol==='https:', path:'/' };
   const cookie = req => req.headers.cookie?.split(/;\s*/).find(c => c.startsWith('gestor4='))?.slice(8);
   const actual = async (req,_res,next) => {
-    const t = cookie(req);
+    const t = req.clienteMovil ? req.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] : cookie(req);
     if (!tokenValido(t)) throw error(401,'Inicia sesión.');
     const {rows:[u]} = await db.query(
       'SELECT u.id,u.username,u.nombre,u.email,u.rol FROM usuarios u JOIN sesiones s ON s.usuario_id=u.id WHERE s.token_hash=$1 AND s.vence > NOW()', [hashToken(t)]);
@@ -71,6 +91,7 @@ export async function construirApp({db, enviar = null, env = {}}) {
     await db.query('DELETE FROM sesiones WHERE vence <= NOW()');
     await db.query("INSERT INTO sesiones(token_hash,usuario_id,vence) VALUES($1,$2,NOW()+INTERVAL '12 hours')",[hashToken(sesion),u.id]);
     const {password: _privado, ...publico} = u;
+    if(req.clienteMovil) return res.json({...publico, token:sesion});
     res.cookie('gestor4',sesion,{...cookieConfig,maxAge:sesionHoras*3600_000}).json(publico);
   });
   app.get('/api/sesion', actual, (req,res) => res.json(req.usuario));
@@ -89,8 +110,8 @@ export async function construirApp({db, enviar = null, env = {}}) {
     const link = new URL('/',origen);
     link.hash = 'restablecer=' + t;
     // Respuesta igual para cuentas existentes y no existentes; el proceso SMTP no revela la existencia de una cuenta.
-    void Promise.resolve().then(()=>enviar(email,link.href)).catch(async e => {
-      console.error('No se pudo entregar el correo de recuperación:',e.code || 'SMTP');
+    void Promise.resolve().then(()=>enviar(email,link.href)).then(()=>console.info('SMTP aceptó el correo de recuperación.')).catch(async e => {
+      console.error('No se pudo entregar el correo de recuperación:',e.code || 'SMTP', String(e.response || '').replace(/[^\s<>@]+@[^\s<>]+/g, '[correo]').replace(/re_[A-Za-z0-9_]+/g,'[clave]').slice(0,350));
       await db.query('DELETE FROM restablecimientos WHERE token_hash=$1',[huella]).catch(()=>{});
     });
     res.status(202).json({mensaje:confirmacion});
@@ -143,14 +164,17 @@ export async function construirApp({db, enviar = null, env = {}}) {
   });
   app.post('/api/celulares',actual,async(req,res)=>{
     const c = celular(req.body);
-    const {rows:[f]} = await db.query('INSERT INTO celulares(usuario_id,marca,modelo,almacenamiento,precio) VALUES($1,$2,$3,$4,$5) RETURNING '+camposEquipo,
-      [req.usuario.id,c.marca,c.modelo,c.almacenamiento,c.precio]);
+    const placeholders=columnasEquipo.map((_, i)=>'$'+(i+2)).join(',');
+    const {rows:[f]} = await db.query('INSERT INTO celulares(usuario_id,'+columnasEquipo.join(',')+') VALUES($1,'+placeholders+') RETURNING '+camposEquipo,
+      [req.usuario.id,...columnasEquipo.map(k=>c[k])]);
     res.status(201).json(f);
   });
   app.put('/api/celulares/:id',actual,async(req,res)=>{
     const c = celular(req.body);
-    const {rows:[f]} = await db.query('UPDATE celulares SET marca=$1,modelo=$2,almacenamiento=$3,precio=$4 WHERE id=$5 AND usuario_id=$6 RETURNING '+camposEquipo,
-      [c.marca,c.modelo,c.almacenamiento,c.precio,id(req.params.id),req.usuario.id]);
+    const asignaciones=columnasEquipo.map((k,i)=>k+'=$'+(i+1)).join(',');
+    const n=columnasEquipo.length;
+    const {rows:[f]} = await db.query('UPDATE celulares SET '+asignaciones+' WHERE id=$'+(n+1)+' AND usuario_id=$'+(n+2)+' RETURNING '+camposEquipo,
+      [...columnasEquipo.map(k=>c[k]),id(req.params.id),req.usuario.id]);
     if (!f) throw error(404,'Celular no encontrado.');
     res.json(f);
   });
@@ -183,9 +207,17 @@ export async function construirApp({db, enviar = null, env = {}}) {
     res.json({total:rows.length,filas:rows});
   });
 
+  app.get('/api/reportes/celulares/ram',actual,async(req,res)=>{
+    const min=decimal(req.query.min,'RAM mínima',0.25,128);
+    const max=decimal(req.query.max,'RAM máxima',min,128);
+    const {rows}=await db.query('SELECT '+camposEquipo+' FROM celulares WHERE usuario_id=$1 AND ram BETWEEN $2 AND $3 ORDER BY ram,id',[req.usuario.id,min,max]);
+    res.json({total:rows.length,filas:rows});
+  });
+
   app.use('/api',(_req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
   app.use(express.static(fileURLToPath(new URL('../public',import.meta.url))));
   app.use((e,_req,res,_next)=>{
+    if (e.code === '23505' && e.constraint === 'celulares_imei_usuario_idx') return res.status(409).json({error:'Este IMEI ya está en tu inventario.'});
     if (e.code === '23505') return res.status(409).json({error:'Ese usuario o correo ya existe.'});
     const status = e.status >= 400 && e.status < 600 ? e.status : 500;
     if (status===500) console.error('Error de aplicación:',e.code || e.name);

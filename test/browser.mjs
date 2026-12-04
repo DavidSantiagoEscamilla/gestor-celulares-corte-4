@@ -1,3 +1,5 @@
+import { ficha } from '../public/ficha.js';
+import { fichaDemo } from './ficha-demo.js';
 import { chromium } from 'playwright-core';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -18,11 +20,18 @@ try {
   await pagina.getByRole('button',{name:'Entrar',exact:true}).click();
   await pagina.getByRole('heading',{name:'Agregar celular'}).waitFor();
   await pagina.getByLabel('Marca',{exact:true}).fill('Samsung');
-  await pagina.getByLabel('Modelo',{exact:true}).fill('Galaxy A55');
-  await pagina.getByLabel('Almacenamiento (GB)').fill('128');
-  await pagina.getByLabel('Precio (COP)').fill('1300000');
+  await pagina.getByLabel('Modelo (opcional)',{exact:true}).fill('Galaxy A55');
+  await pagina.getByLabel('Almacenamiento principal (GB)').fill('128');
+  await pagina.getByLabel('Precio (COP, opcional)').fill('1300000');
+  for(const [k,label,t] of ficha){
+    const input=pagina.getByLabel(label,{exact:true});
+    if(t==='booleano')await input.selectOption(String(fichaDemo[k]));
+    else await input.fill(String(fichaDemo[k]));
+  }
   await pagina.getByRole('button',{name:'Guardar celular'}).click();
   await pagina.getByRole('cell',{name:'Galaxy A55'}).waitFor();
+  await pagina.getByRole('button',{name:'Ficha',exact:true}).click();
+  await pagina.getByText(fichaDemo.imei,{exact:true}).waitFor();
   await pagina.getByRole('button',{name:'Usuarios',exact:true}).click();
   await pagina.getByLabel('Nombre completo').fill('Ana Pérez');
   await pagina.getByLabel('Nombre de usuario').fill('ana');

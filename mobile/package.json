@@ -1,0 +1,1 @@
+{"name":"gestor-celulares-android","version":"1.0.0","private":true,"scripts":{"prepare:android":"node preparar.mjs","build:android":"cordova build android --debug --no-telemetry"},"cordova":{"platforms":["android"],"plugins":{}},"devDependencies":{"cordova":"^13.0.0","cordova-android":"^15.1.0"}}

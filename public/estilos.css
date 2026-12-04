@@ -40,3 +40,7 @@ td button { font-size:.88rem; padding:.35rem .55rem }
 #aviso.error { color:var(--error); border-color:var(--error); background:#fae9ed }
 footer { margin:2.5rem auto 1rem; width:min(calc(100% - 2rem),70rem); font-size:.9rem; color:var(--suave) }
 @media (max-width:480px) { .cabecera { flex-wrap:wrap } .hero { padding-top:1.75rem } td,th { min-width:6rem } }
+.ficha { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.65rem; margin-bottom:1.25rem }
+.ficha div { padding:.65rem; border:1px solid var(--borde); border-radius:.55rem }
+.ficha dt { font-weight:650 }
+.ficha dd { color:var(--suave); margin:0; overflow-wrap:anywhere }

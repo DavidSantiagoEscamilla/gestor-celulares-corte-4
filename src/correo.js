@@ -1,5 +1,20 @@
 import nodemailer from 'nodemailer';
-export function crearCorreo(env = process.env) {
+export function crearCorreo(env = process.env, peticion = fetch) {
+  if (env.MAIL_PROVIDER === 'emailjs') {
+    const { EMAILJS_SERVICE_ID:service_id, EMAILJS_TEMPLATE_ID:template_id,
+      EMAILJS_PUBLIC_KEY:user_id, EMAILJS_PRIVATE_KEY:accessToken } = env;
+    if (![service_id, template_id, user_id, accessToken].every(v => typeof v === 'string' && v.trim())) {
+      throw Error('Faltan las credenciales del proveedor de correo.');
+    }
+    return async (correo, url) => {
+      const respuesta = await peticion('https://api.emailjs.com/api/v1.0/email/send', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        redirect:'error', signal:AbortSignal.timeout(10000),
+        body:JSON.stringify({service_id, template_id, user_id, accessToken, template_params:{to_email:correo, reset_url:url}})
+      });
+      if (!respuesta.ok) throw Object.assign(Error('El proveedor rechazó el envío de recuperación.'), {code:'EMAILJS_'+respuesta.status});
+    };
+  }
   if (!env.SMTP_HOST || !env.MAIL_FROM) return null;
   const puerto = Number(env.SMTP_PORT || 587);
   const transporte = nodemailer.createTransport({
